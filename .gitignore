@@ -20,3 +20,9 @@ Thumbs.db
 *.weights
 *.safetensors
 data/
+
+# Local sample images and generated results
+/datasets/*
+!/datasets/.gitkeep
+/output/*
+!/output/.gitkeep
