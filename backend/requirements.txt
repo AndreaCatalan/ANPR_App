@@ -1,16 +1,7 @@
-fastapi==0.104.1
-uvicorn[standard]==0.24.0
-python-multipart==0.0.6
-pillow==12.2.0
+-r requirements-core.txt
 torch==2.11.0
 torchvision==0.26.0
 transformers==4.57.3
-opencv-python-headless==4.8.1.78
-numpy==2.4.4
-huggingface-hub==0.34.0
 tensorflow==2.21.0
-keras==3.14.0
-scipy==1.17.1
-protobuf==7.34.1
-paddlepaddle==3.0.0
-paddleocr==2.9.1
+keras>=3.14,<4
+scipy>=1.15,<2
