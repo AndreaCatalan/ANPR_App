@@ -47,6 +47,14 @@ async def load_models():
     initialize_models()
 
 
+def cached_first(loader, **kwargs):
+    """Avoid remote metadata requests when a local model is already complete."""
+    try:
+        return loader(local_files_only=True, **kwargs)
+    except (OSError, ValueError, TypeError):
+        return loader(**kwargs)
+
+
 def initialize_models():
     global model, image_processor, char_model, trocr_processor, trocr_model, device
     trocr_processor = trocr_model = None
@@ -56,23 +64,23 @@ def initialize_models():
         logger.info(f"Using device: {device}")
         logger.info("Loading RT-DETRv2 model...")
         try:
-            image_processor = AutoImageProcessor.from_pretrained(MODEL_REPO)
+            image_processor = cached_first(AutoImageProcessor.from_pretrained, pretrained_model_name_or_path=MODEL_REPO)
         except Exception as e:
             logger.warning(f"AutoImageProcessor failed, trying DetrImageProcessor...")
-            image_processor = DetrImageProcessor.from_pretrained(MODEL_REPO)
-        model = RTDetrV2ForObjectDetection.from_pretrained(MODEL_REPO)
+            image_processor = cached_first(DetrImageProcessor.from_pretrained, pretrained_model_name_or_path=MODEL_REPO)
+        model = cached_first(RTDetrV2ForObjectDetection.from_pretrained, pretrained_model_name_or_path=MODEL_REPO)
         model = model.to(device)
         model.eval()
         logger.info("RT-DETRv2 loaded!")
         logger.info(f"Loading VGG19 from {VGG19_REPO}...")
         from huggingface_hub import hf_hub_download
-        model_path = hf_hub_download(repo_id=VGG19_REPO, filename="vgg19_v4_final.keras")
+        model_path = cached_first(hf_hub_download, repo_id=VGG19_REPO, filename="vgg19_v4_final.keras")
         char_model = keras.models.load_model(model_path, compile=False)
         logger.info("VGG19 loaded!")
         logger.info(f"Loading TROCR from {TROCR_REPO}...")
         try:
-            trocr_processor = TrOCRProcessor.from_pretrained(TROCR_REPO)
-            trocr_model = VisionEncoderDecoderModel.from_pretrained(TROCR_REPO)
+            trocr_processor = cached_first(TrOCRProcessor.from_pretrained, pretrained_model_name_or_path=TROCR_REPO)
+            trocr_model = cached_first(VisionEncoderDecoderModel.from_pretrained, pretrained_model_name_or_path=TROCR_REPO)
             trocr_model.to(device)
             trocr_model.eval()
             logger.info("TROCR loaded!")
@@ -329,30 +337,35 @@ def recognize_character(char_image: np.ndarray, model, device: str) -> Tuple[str
         return '?', 0.0
 
 
-def recognize_with_trocr(plate_image: Image.Image, processor, model, device: str) -> Tuple[str, float]:
-    try:
-        if plate_image is None:
-            return '', 0.0
+def recognize_with_trocr(plate_image, processor, model, device):
+    pixels = processor(images=plate_image.convert("RGB"), return_tensors="pt").pixel_values.to(device)
+    with torch.inference_mode():
+        output = model.generate(pixels, max_new_tokens=20, return_dict_in_generate=True,
+                                output_scores=True)
+        probabilities = model.compute_transition_scores(
+            output.sequences, output.scores, getattr(output, "beam_indices", None),
+            normalize_logits=True
+        )[0].exp().tolist()
 
-        # Keep the original color and edges for TrOCR's own image processor.
-        processed_image = plate_image.convert("RGB")
-        pixel_values = processor(images=processed_image, return_tensors="pt").pixel_values.to(device)
-        with torch.no_grad():
-            generated_ids = model.generate(pixel_values, max_new_tokens=20)
-        generated_text = processor.batch_decode(generated_ids, skip_special_tokens=True)[0].strip()
-        cleaned_text = generated_text.replace(" ", "").upper().strip("()[]|")
+    # A TrOCR token can represent several characters. Keep its score shared.
+    tokens = output.sequences[0, -len(probabilities):].tolist()
+    details = []
+    scores = []
+    for token, probability in zip(tokens, probabilities):
+        decoded = processor.tokenizer.decode([token], skip_special_tokens=True).upper()
+        characters = [c for c in decoded if c in CHARACTERS]
+        if characters:
+            scores.append(probability)
+        for char in characters:
+            details.append(dict(character=char, confidence=round(probability, 4), image=""))
 
-        if cleaned_text:
-            valid_chars = sum(1 for c in cleaned_text if c in CHARACTERS)
-            confidence = valid_chars / len(cleaned_text)
-        else:
-            confidence = 0.0
-
-        logger.info(f"TROCR: '{cleaned_text}' (conf: {confidence:.4f})")
-        return cleaned_text, confidence
-    except Exception as e:
-        logger.error(f"Error recognizing with TROCR: {str(e)}")
-        return '', 0.0
+    if not details:
+        return "", 0.0, []
+    segments = segment_characters(cv2.cvtColor(np.array(plate_image), cv2.COLOR_RGB2BGR))
+    if len(segments) == len(details):
+        for item, (crop, bbox) in zip(details, segments):
+            item.update(image=cv2_to_base64(crop), bbox=list(bbox))
+    return "".join(item["character"] for item in details), sum(scores)/len(scores), details
 
 
 def extract_plate_image(image: Image.Image, bbox: List[float], padding: int = 5) -> Image.Image:
@@ -412,7 +425,7 @@ def process_image(image: Image.Image, confidence_threshold: float = CONFIDENCE_T
             num_characters = 0
 
             if ocr_method == 'TROCR' and trocr_processor is not None and trocr_model is not None:
-                recognized_text, avg_char_confidence = recognize_with_trocr(
+                recognized_text, avg_char_confidence, character_details = recognize_with_trocr(
                     plate_pil, trocr_processor, trocr_model, device)
                 num_characters = len(recognized_text)
                 logger.info(f"TROCR: {recognized_text} ({avg_char_confidence:.4f})")
@@ -439,7 +452,7 @@ def process_image(image: Image.Image, confidence_threshold: float = CONFIDENCE_T
 
                 elif trocr_processor is not None and trocr_model is not None:
                     logger.info(f"VGG19 found only {len(character_segments)} chars, falling back to TrOCR...")
-                    recognized_text, avg_char_confidence = recognize_with_trocr(
+                    recognized_text, avg_char_confidence, character_details = recognize_with_trocr(
                         plate_pil, trocr_processor, trocr_model, device)
                     num_characters = len(recognized_text)
                     used_method = "TROCR"

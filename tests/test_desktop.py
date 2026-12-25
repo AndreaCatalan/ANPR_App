@@ -34,7 +34,7 @@ class DesktopTest(unittest.TestCase):
         data = io.BytesIO()
         image.save(data, format="PNG")
         uri = "data:image/png;base64," + base64.b64encode(data.getvalue()).decode()
-        self.plate = dict(plate_text="ABC1234", ocr_method="VGG19", num_characters=7,
+        self.plate = dict(plate_text="ABC1234", ocr_method="VGG19", is_readable=True, num_characters=7,
                           confidence=.9, ocr_confidence=.8, plate_image=uri,
                           bbox=dict(x1=10, y1=10, x2=50, y2=30),
                           character_details=[dict(character=c, image=uri, confidence=.8)
@@ -44,6 +44,7 @@ class DesktopTest(unittest.TestCase):
         self.app.show_results([self.plate, self.plate])
         self.app.select_plate(1)
         self.assertEqual(self.app.rows.current(), 1)
+        self.root.update_idletasks()
         panel = self.app.details
         self.assertEqual(len(panel.images), 8)
         self.assertLessEqual(panel.bbox("all")[3], panel.winfo_height()+1)
@@ -61,4 +62,4 @@ class DesktopTest(unittest.TestCase):
         self.root.mainloop()
         self.assertFalse(self.app.plates)
         self.assertIsNone(self.app.job)
-        self.assertTrue(self.app.run.instate(["!disabled"]))
+        self.assertTrue(self.app.enabled)
