@@ -1,0 +1,9 @@
+:root {
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #162b44;
+  background: #f4f7fb;
+}
+* { box-sizing: border-box }
+body { margin: 0 }
+a { color: #185ca1 }
+button, input, select { font: inherit; max-width: 100% }
