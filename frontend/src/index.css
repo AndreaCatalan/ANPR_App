@@ -1,9 +1,24 @@
 :root {
-  font: 16px/1.5 system-ui, sans-serif;
-  color: #162b44;
-  background: #f4f7fb;
+  font: 15px/1.4 system-ui, sans-serif;
+  color: #1c252b;
+  background: #fafaf8;
+  --line: #d6d9da;
+  --muted: #59666d;
+  --accent: #075d61;
 }
 * { box-sizing: border-box }
-body { margin: 0 }
-a { color: #185ca1 }
-button, input, select { font: inherit; max-width: 100% }
+body, h1, h2, h3, p, dl, dd { margin: 0 }
+button, select, input { font: inherit }
+button, select, .upload {
+  color: inherit;
+  background: white;
+  border: 1px solid #b6bfc2;
+  border-radius: 5px;
+  padding: 0 14px;
+  height: 38px;
+  cursor: pointer;
+  font-weight: 550;
+}
+button:enabled:hover, .upload:hover, select:hover { border-color: var(--accent); background: #edf5f4 }
+button:disabled, .upload:has(:disabled) { opacity: .55; cursor: default }
+:focus-visible, .upload:focus-within { outline: 3px solid #31868b; outline-offset: 3px }
