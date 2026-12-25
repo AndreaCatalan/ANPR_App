@@ -47,7 +47,7 @@ function App() {
       const batch = selection.length > 1
       selection.forEach(file => formData.append(batch ? 'files' : 'file', file))
       const path = batch ? '/detect/batch' : '/detect'
-      const base = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
+      const base = import.meta.env.VITE_API_URL || (window.location.pathname.startsWith('/web/') ? '' : 'http://127.0.0.1:8000')
 
       // Call backend API
       const response = await fetch(`${base}${path}?ocr_method=${method}`, {

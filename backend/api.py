@@ -1,10 +1,13 @@
 import logging
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from threading import Lock
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 
 from .models import MODEL_REPO, load_models
@@ -33,6 +36,11 @@ app.add_middleware(
     allow_methods=["POST", "GET"],
     allow_headers=["Content-Type"],
 )
+
+
+if os.environ.get("ANPR_SERVE_WEB") == "1":
+    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+    app.mount("/web", StaticFiles(directory=dist, html=True), name="web")
 
 
 @app.get("/health")
