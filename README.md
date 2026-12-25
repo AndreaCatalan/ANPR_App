@@ -12,30 +12,34 @@ These steps were tested on an Apple silicon Mac with Python 3.13. You need inter
    brew install python@3.13 python-tk@3.13
    ```
 
-2. [Download the project ZIP](https://github.com/AndreaCatalan/ANPR_App/archive/refs/heads/main.zip) and unzip it in **Downloads**. Alternatively, clone the repository with Git.
+2. Open [AndreaCatalan/ANPR_App](https://github.com/AndreaCatalan/ANPR_App). Select **Code** and **Download ZIP**, then open the ZIP in Finder. If the version on `main` does not yet have the **Identify Image** button, [download the desktop update from PR #15](https://github.com/AndreaCatalan/ANPR_App/archive/refs/heads/feat/single-window-reader.zip).
+
+   If you prefer Git, clone the repository instead.
 
    ```bash
    cd ~/Downloads
    git clone https://github.com/AndreaCatalan/ANPR_App.git
    ```
 
-3. Open the extracted or cloned folder in Finder and double-click **launcher.command**. You can also launch from Terminal. For the ZIP download, use the following commands.
+3. In the extracted or cloned folder, double-click **launcher.command**. To launch from Terminal instead, type `cd` followed by a space, drag the project folder into Terminal and press Return. Then run the following command.
 
    ```bash
-   cd ~/Downloads/ANPR_App-main
    bash launcher.command
    ```
 
-   For a Git clone, use `cd ~/Downloads/ANPR_App` instead.
-
 Keep Terminal open. The launcher creates a private Python environment in `.venv` and installs the packages in `requirements.txt`. The app then downloads the [plate detector](https://huggingface.co/ranm26/rtdetr-v2-setup8), [VGG19 classifier](https://huggingface.co/ranm26/my-vgg19-classifier-v3) and [TrOCR model](https://huggingface.co/microsoft/trocr-base-printed). This can take several minutes. Wait for **Ready** above the image.
 
-## Read a plate
+## Add photos and read a plate
 
-1. Click the photo area or **Open images** to choose files. **Open folder** also searches subfolders. The repository does not include vehicle photos.
-2. Select a photo in the top menu and click **Identify Image**. The window scrolls to **Recognition Result**. Scroll up to see the full photo again.
-3. Compare **Plate Number** with **Detected Plate** before using **Copy plate**. When the detector finds several plates, use the menu below the character tiles to review each one.
-4. To try another reading, switch between **TrOCR** and **VGG19** at the top and click **Identify Image** again.
+The GitHub download includes an empty `datasets` folder. Photos stay on your Mac. You can also open images directly from another folder without copying them.
+
+1. For a quick test, copy four vehicle photos into `datasets`. Use JPG or PNG files with clearly visible plates. You can use more or fewer photos.
+2. Click **Open folder**, select `datasets` and confirm. The app includes images in subfolders. To open a single photo, click **Open images** or the photo area.
+3. Choose a filename from the top menu. Leave **TrOCR** selected for the first reading and click **Identify Image**.
+4. The window scrolls to **Recognition Result**. Compare **Plate Number** with the **Detected Plate** crop. If several plates were found, use the menu below **Character Breakdown** to review each one. Select **Copy plate** to copy the displayed text.
+5. To check a different reading, switch to **VGG19** and click **Identify Image** again. To continue, choose the next filename and click **Identify Image** for that photo. Selecting a folder does not process every photo automatically.
+
+If you add or remove files while the app is running, choose **Open folder** again to refresh the list.
 
 ### Understanding the scores
 
