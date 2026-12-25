@@ -1,43 +1,29 @@
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext
-from PIL import Image, ImageTk, ImageDraw, ImageFont
+from PIL import Image, ImageTk, ImageDraw, ImageFont, ImageOps
 import threading
 import subprocess
 import requests
 import time
 import sys
 import os
+import mimetypes
+from pathlib import Path
 import io
 import base64
 
 API_URL = "http://127.0.0.1:8000"
 
-def resource_path(relative_path):
-    base_path = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base_path, relative_path)
+PROJECT = Path(__file__).resolve().parents[1]
+process = None
 
-def kill_existing_api():
-    try:
-        result = subprocess.run(["lsof", "-ti", ":8000"], capture_output=True, text=True)
-        pids = result.stdout.strip().split("\n")
-        for pid in pids:
-            if pid:
-                subprocess.run(["kill", "-9", pid])
-                append_log(f"Killed existing process on port 8000 (PID {pid})")
-        time.sleep(1)
-    except:
-        pass
 
 def start_api():
-    api_path = resource_path("api.py")
-    venv_python = os.environ.get("VENV_PYTHON", "")
-    if not venv_python or not os.path.exists(venv_python):
-        venv_python = os.path.join(os.path.dirname(api_path), ".venv311", "bin", "python3")
-    python_exec = venv_python if os.path.exists(venv_python) else sys.executable
+    global process
     process = subprocess.Popen(
-        [python_exec, "-u", api_path],
+        [sys.executable, "-u", "-m", "backend.api"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1, cwd=os.path.dirname(api_path)
+        text=True, bufsize=1, cwd=PROJECT
     )
     def stream_logs():
         for line in process.stdout:
@@ -65,24 +51,26 @@ def append_log(message):
         log_box.config(state=tk.DISABLED)
     root.after(0, _update)
 
-def wait_for_api(timeout=120):
+def wait_for_api(timeout=600):
     for _ in range(timeout * 2):
+        if process and process.poll() is not None:
+            return False
         try:
             r = requests.get(f"{API_URL}/health", timeout=1)
             data = r.json()
             if data.get("detection_model_loaded") and data.get("vgg19_loaded"):
                 return True
-        except:
+        except Exception:
             pass
         time.sleep(0.5)
     return False
 
 def pick_and_detect():
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    dataset_dir = os.path.join(script_dir, "ANPR_dataset")
+    script_dir = PROJECT / "data"
+    dataset_dir = os.path.join(script_dir, "samples")
 
     if not os.path.exists(dataset_dir):
-        dataset_dir = script_dir
+        dataset_dir = PROJECT
 
     file_path = filedialog.askopenfilename(
         title="Select License Plate Image",
@@ -99,7 +87,7 @@ def pick_and_detect():
             with open(file_path, "rb") as f:
                 response = requests.post(
                     f"{API_URL}/detect",
-                    files={"file": (os.path.basename(file_path), f, "image/jpeg")},
+                    files={"file": (os.path.basename(file_path), f, mimetypes.guess_type(file_path)[0])},
                     timeout=60
                 )
             response.raise_for_status()
@@ -109,7 +97,7 @@ def pick_and_detect():
             root.after(0, lambda: show_result_window(file_path, result))
         except Exception as e:
             append_log(f"✗ Error: {str(e)}")
-            root.after(0, lambda: messagebox.showerror("Error", str(e)))
+            root.after(0, lambda msg=str(e): messagebox.showerror("Error", msg))
         finally:
             root.after(0, lambda: detect_btn.config(state=tk.NORMAL, text="Select Image"))
     threading.Thread(target=run_detection, daemon=True).start()
@@ -169,11 +157,11 @@ def show_result_window(file_path, result):
     tk.Label(left_col, text="INPUT IMAGE",
              font=("Helvetica", 9), fg="#999999", bg="white").pack(anchor="w", pady=(0, 6))
 
-    img = Image.open(file_path).convert("RGB")
+    img = ImageOps.exif_transpose(Image.open(file_path)).convert("RGB")
     draw = ImageDraw.Draw(img)
     try:
         fnt = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 18)
-    except:
+    except Exception:
         fnt = ImageFont.load_default()
 
     for d in detections:
@@ -232,7 +220,7 @@ def show_result_window(file_path, result):
             pl = tk.Label(right_col, image=pp, bg="white", anchor="w")
             pl.image = pp
             pl.pack(anchor="w")
-        except:
+        except Exception:
             tk.Label(right_col, text="(unavailable)", fg="#cccccc", bg="white",
                      font=("Helvetica", 9)).pack(anchor="w")
 
@@ -279,7 +267,7 @@ def show_result_window(file_path, result):
                     cl = tk.Label(cc, image=cp, bg="white")
                     cl.image = cp
                     cl.pack()
-                except:
+                except Exception:
                     tk.Label(cc, text="", bg="white", width=3, height=4).pack()
 
             tk.Label(cc, text=char,
@@ -349,11 +337,11 @@ tk.Label(bottom, textvariable=status_var,
 
 def init_sequence():
     append_log("Checking port 8000...")
-    kill_existing_api()
-    append_log("Starting API server...")
-    start_api()
+    if not wait_for_api(timeout=1):
+        append_log("Starting API server...")
+        start_api()
     append_log("Loading models, please wait...")
-    ready = wait_for_api(timeout=120)
+    ready = wait_for_api(timeout=600)
     if ready:
         append_log("✓ RT-DETRv2 loaded!")
         append_log("✓ VGG19 loaded!")
@@ -367,8 +355,17 @@ def init_sequence():
         root.after(0, lambda: [
             status_var.set("Failed to start"),
             messagebox.showerror("Error",
-                "API did not start in time.\nTry running api.py manually first.")
+                "API did not start in time.\nCheck the log and port 8000.")
         ])
 
 threading.Thread(target=init_sequence, daemon=True).start()
-root.mainloop()
+try:
+    root.mainloop()
+finally:
+    if process and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
