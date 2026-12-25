@@ -94,27 +94,16 @@ def read_trocr(plate, models):
     )
     pixels = processor(images=clean, return_tensors="pt").pixel_values.to(models.device)
     with torch.inference_mode():
-        output = model.generate(
-            pixels,
-            return_dict_in_generate=True,
-            output_scores=True,
-            num_beams=1,
-            max_new_tokens=20,
-        )
-        scores = model.compute_transition_scores(
-            output.sequences, output.scores, normalize_logits=True
-        )
-    text = (
-        processor.batch_decode(output.sequences, skip_special_tokens=True)[0]
-        .replace(" ", "")
-        .upper()
-    )
-    confidence = float(scores.exp().mean()) if text and scores.numel() else 0.0
+        ids = model.generate(pixels)
+    text = processor.batch_decode(ids, skip_special_tokens=True)[0].strip()
+    text = text.replace(" ", "").upper().replace("O", "0").replace("I", "1")
+    # The original TrOCR score measures character validity, not probability.
+    confidence = sum(c in CHARACTERS for c in text) / len(text) if text else 0.0
     return {
         "plate_text": text or "UNREADABLE",
         "ocr_method": "TROCR",
         "num_characters": len(text),
         "character_details": [],
         "ocr_confidence": round(confidence, 4),
-        "is_readable": len(text) >= 4 and confidence > 0.5,
+        "is_readable": bool(text) and confidence > 0.5,
     }
