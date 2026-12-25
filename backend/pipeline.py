@@ -5,9 +5,14 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .models import Models
-from .ocr import read_trocr, recognize_character
-from .segmentation import segment_characters
+from .models import LEGACY, Models
+from .ocr import read_trocr
+
+if LEGACY:
+    from .legacy import recognize_character, segment_characters
+else:
+    from .ocr import recognize_character
+    from .segmentation import segment_characters
 
 
 def extract_plate_image(
@@ -35,8 +40,10 @@ def cv2_to_base64(cv2_image: np.ndarray) -> str:
 def read_plate(plate, models):
     bgr = cv2.cvtColor(np.array(plate), cv2.COLOR_RGB2BGR)
     details = []
+    scores = []
     for crop, bounds in segment_characters(bgr):
         char, score = recognize_character(crop, models.classifier)
+        scores.append(score)
         details.append(
             {
                 "character": char,
@@ -46,14 +53,16 @@ def read_plate(plate, models):
             }
         )
     text = "".join(item["character"] for item in details)
-    confidence = sum(item["confidence"] for item in details) / max(1, len(details))
+    confidence = (
+        sum(scores) / len(scores) if len(scores) >= (1 if LEGACY else 4) else 0.0
+    )
     return {
         "plate_text": text or "UNREADABLE",
         "ocr_confidence": round(confidence, 4),
         "num_characters": len(text),
         "character_details": details,
         "ocr_method": "VGG19",
-        "is_readable": len(text) >= 4 and "?" not in text and confidence > 0.5,
+        "is_readable": bool(text) and confidence > 0.5,
     }
 
 

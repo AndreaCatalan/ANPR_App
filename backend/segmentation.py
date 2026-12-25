@@ -269,7 +269,7 @@ def segment_characters(
 
     h, w = plate_image.shape[:2]
     if w < 300:
-        scale = min(300 / w, 1024 / h)
+        scale = 300 / w
         plate_image = cv2.resize(
             plate_image, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC
         )
