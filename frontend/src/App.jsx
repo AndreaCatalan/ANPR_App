@@ -8,6 +8,7 @@ function App() {
   const [result, setResult] = useState(null)
   const [error, setError] = useState(null)
   const [selection, setSelection] = useState([])
+  const [method, setMethod] = useState('VGG19')
 
   useEffect(() => {
     if (imageURL) return () => URL.revokeObjectURL(imageURL)
@@ -49,7 +50,7 @@ function App() {
       const base = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 
       // Call backend API
-      const response = await fetch(`${base}${path}`, {
+      const response = await fetch(`${base}${path}?ocr_method=${method}`, {
         method: 'POST',
         body: formData,
       })
@@ -85,6 +86,16 @@ function App() {
         />
       </div>
 
+      <label>
+        Recognition method{' '}
+        <select disabled={loading} value={method} onChange={e => {
+          setMethod(e.target.value)
+          setResult(null)
+        }}>
+          <option value="VGG19">VGG19</option>
+          <option value="TROCR">TrOCR</option>
+        </select>
+      </label>
       <p>Choose up to 10 photographs. {selection.length > 1 && 'Previewing the first one.'}</p>
       <div className="mainWrapper">
         <div className="imageHolder">
@@ -109,7 +120,7 @@ function App() {
       {/* loading */}
       {loading && (
         <div className="loadingBox">
-          <p>Analyzing image...</p>
+          <p>{method === "TROCR" ? "Reading plates with TrOCR. First use downloads the model from Hugging Face." : "Reading plates with VGG19…"}</p>
         </div>
       )}
 
