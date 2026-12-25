@@ -1,15 +1,22 @@
-
+# Local environments and generated files
+.venv*/
+venv/
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
 
-
+# Local weights and input photos
+*.keras
 *.h5
 *.pt
 *.weights
-
-
-venv/
-.env
-
-.DS_Store
-Thumbs.db
+*.safetensors
+data/
