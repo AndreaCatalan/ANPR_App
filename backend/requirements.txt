@@ -1,7 +1,0 @@
--r requirements-core.txt
-torch==2.11.0
-torchvision==0.26.0
-transformers==4.57.3
-tensorflow==2.21.0
-keras>=3.14,<4
-scipy>=1.15,<2
