@@ -103,12 +103,8 @@ def pick_and_detect():
     threading.Thread(target=run_detection, daemon=True).start()
 
 
-def show_result_window(file_path, result):
-    all_detections = result.get("detections", [])
-    if all_detections:
-        detections = [max(all_detections, key=lambda d: d.get("confidence", 0))]
-    else:
-        detections = []
+def show_result_window(file_path, result, index=0):
+    detections = sorted(result.get("detections", []), key=lambda d: d.get("confidence", 0), reverse=True)
 
     win = tk.Toplevel()
     win.title("Result")
@@ -137,7 +133,16 @@ def show_result_window(file_path, result):
                  font=("Helvetica", 13), fg="#ef4444", bg="white").pack(pady=40)
         return
 
-    det          = detections[0]
+    def navigate(step):
+        win.destroy()
+        show_result_window(file_path, result, (index + step) % len(detections))
+
+    if len(detections) > 1:
+        tk.Button(topbar, text="Previous", command=lambda: navigate(-1)).pack(side=tk.LEFT)
+        tk.Label(topbar, text=f"{index+1} of {len(detections)}", bg="white", fg="black").pack(side=tk.LEFT)
+        tk.Button(topbar, text="Next", command=lambda: navigate(1)).pack(side=tk.LEFT)
+
+    det          = detections[index]
     plate_text   = det.get("plate_text", "UNREADABLE")
     ocr_conf     = det.get("ocr_confidence", 0)
     det_conf     = det.get("confidence", 0)
@@ -169,7 +174,7 @@ def show_result_window(file_path, result):
         x1, y1, x2, y2 = b.get("x1",0), b.get("y1",0), b.get("x2",0), b.get("y2",0)
         pt   = d.get("plate_text", "?")
         conf = d.get("confidence", 0)
-        col  = "#22c55e" if d.get("is_readable") else "#ef4444"
+        col = accent if d is det else "#64748b"
         draw.rectangle([x1, y1, x2, y2], outline=col, width=3)
         lbl  = f"{pt}  {conf:.1%}"
         tw   = len(lbl) * 10
