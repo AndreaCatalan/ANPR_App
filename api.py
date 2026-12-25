@@ -1,35 +1,27 @@
 """
 License Plate Detection API with VGG19 Character Recognition and Visualization
 
-Pipeline: RT-DETRv2 → Plate Crop → Character Segmentation → VGG19 Recognition → Visualization
+Pipeline: RT-DETRv2 -> Plate Crop -> Character Segmentation -> VGG19 Recognition -> Visualization
 """
 
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageOps
 import torch
-import torchvision.transforms as transforms
-from transformers import AutoImageProcessor, AutoModelForObjectDetection, TrOCRProcessor, VisionEncoderDecoderModel, DetrImageProcessor, RTDetrV2ForObjectDetection
+from transformers import AutoImageProcessor, TrOCRProcessor, VisionEncoderDecoderModel, DetrImageProcessor, RTDetrV2ForObjectDetection
 import io
 import base64
-from typing import List, Dict, Tuple, Optional
+from typing import List, Dict, Tuple
 import logging
 import cv2
 import numpy as np
 import os
-try:
-    import tensorflow as tf
-    import tf_keras as keras
-except ImportError:
-    tf = None
-    keras = None
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+import keras
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
-if tf is not None:
-    tf.get_logger().setLevel('ERROR')
 
 app = FastAPI(title="License Plate Detection API with VGG19 OCR")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
@@ -50,21 +42,14 @@ CHARACTERS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 CHAR_TO_IDX = {char: idx for idx, char in enumerate(CHARACTERS)}
 IDX_TO_CHAR = {idx: char for idx, char in enumerate(CHARACTERS)}
 
-import keras
-
-def load_keras_vgg19_model(model_path: str):
-    logger.info(f"Loading model with keras.models.load_model(compile=False)...")
-    try:
-        model = keras.models.load_model(model_path, compile=False)
-        logger.info("✓ Model loaded successfully!")
-        return model
-    except Exception as e:
-        logger.error(f"✗ Load failed: {str(e)[:100]}")
-        exit(1)
-
 @app.on_event("startup")
 async def load_models():
+    initialize_models()
+
+
+def initialize_models():
     global model, image_processor, char_model, trocr_processor, trocr_model, device
+    trocr_processor = trocr_model = None
     try:
         logger.info("Loading models...")
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -78,19 +63,19 @@ async def load_models():
         model = RTDetrV2ForObjectDetection.from_pretrained(MODEL_REPO)
         model = model.to(device)
         model.eval()
-        logger.info("✓ RT-DETRv2 loaded!")
+        logger.info("RT-DETRv2 loaded!")
         logger.info(f"Loading VGG19 from {VGG19_REPO}...")
         from huggingface_hub import hf_hub_download
         model_path = hf_hub_download(repo_id=VGG19_REPO, filename="vgg19_v4_final.keras")
         char_model = keras.models.load_model(model_path, compile=False)
-        logger.info("✓ VGG19 loaded!")
+        logger.info("VGG19 loaded!")
         logger.info(f"Loading TROCR from {TROCR_REPO}...")
         try:
             trocr_processor = TrOCRProcessor.from_pretrained(TROCR_REPO)
             trocr_model = VisionEncoderDecoderModel.from_pretrained(TROCR_REPO)
             trocr_model.to(device)
             trocr_model.eval()
-            logger.info("✓ TROCR loaded!")
+            logger.info("TROCR loaded!")
         except Exception as e:
             logger.warning(f"TROCR failed to load: {e}")
     except Exception as e:
@@ -102,12 +87,12 @@ def enhance_dark_plate(plate_image: np.ndarray) -> np.ndarray:
     """Enhance dark/night plates before segmentation."""
     gray = cv2.cvtColor(plate_image, cv2.COLOR_BGR2GRAY)
     mean_brightness = np.mean(gray)
-    
+
     if mean_brightness > 120:
         return plate_image
-    
+
     logger.info(f"Dark plate (brightness={mean_brightness:.1f}), enhancing...")
-    
+
     if mean_brightness < 40:
         logger.info("Extreme darkness detected - applying aggressive enhancement")
         gamma = 4.5
@@ -116,17 +101,17 @@ def enhance_dark_plate(plate_image: np.ndarray) -> np.ndarray:
         gray = cv2.cvtColor(plate_image, cv2.COLOR_BGR2GRAY)
         mean_brightness = np.mean(gray)
         logger.info(f"After initial boost: brightness={mean_brightness:.1f}")
-    
+
     gamma = 4.0 if mean_brightness < 50 else (3.0 if mean_brightness < 80 else 2.0)
     table = np.array([((i/255.0)**(1.0/gamma))*255 for i in range(256)]).astype(np.uint8)
     plate_image = cv2.LUT(plate_image, table)
-    
+
     lab = cv2.cvtColor(plate_image, cv2.COLOR_BGR2LAB)
     l, a, b = cv2.split(lab)
     clahe = cv2.createCLAHE(clipLimit=4.0, tileGridSize=(4,4))
     l = clahe.apply(l)
     plate_image = cv2.cvtColor(cv2.merge((l,a,b)), cv2.COLOR_LAB2BGR)
-    
+
     plate_image = cv2.normalize(plate_image, None, 0, 255, cv2.NORM_MINMAX)
     return plate_image
 
@@ -136,17 +121,17 @@ def deskew_plate(plate_image: np.ndarray) -> np.ndarray:
     gray = cv2.cvtColor(plate_image, cv2.COLOR_BGR2GRAY)
     edges = cv2.Canny(gray, 50, 150, apertureSize=3)
     lines = cv2.HoughLinesP(edges, 1, np.pi/180, 100, minLineLength=100, maxLineGap=10)
-    
+
     if lines is not None:
         angles = [np.arctan2(l[0][3]-l[0][1], l[0][2]-l[0][0])*180/np.pi for l in lines]
         valid = [a for a in angles if abs(a) < 45]
-        
+
         if valid:
             angle = np.median(valid)
             h, w = plate_image.shape[:2]
             M = cv2.getRotationMatrix2D((w//2, h//2), angle, 1.0)
             return cv2.warpAffine(plate_image, M, (w,h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-    
+
     return plate_image
 
 
@@ -200,7 +185,7 @@ def extract_char_contours(binary: np.ndarray, plate_image: np.ndarray,
     """Extract and filter character contours from binary image."""
     img_h, img_w = binary.shape[:2]
     contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    
+
     candidates = []
     for c in contours:
         x, y, w, h = cv2.boundingRect(c)
@@ -277,7 +262,7 @@ def segment_characters(plate_image: np.ndarray) -> List[Tuple[np.ndarray, Tuple[
             return result
         logger.info(f"Pass {i+1}: {len(result)} chars, trying looser params...")
 
-    logger.info(f"Contour segmentation failed — returning best attempt")
+    logger.info(f"Contour segmentation failed, returning best attempt")
     result = extract_char_contours(binary, plate_image,
                                    min_h=0.08, max_h=0.95, min_w=0.004, max_w=0.45,
                                    min_ar=0.02, max_ar=2.5, h_diff=0.80, y_diff=0.40)
@@ -288,26 +273,26 @@ def recognize_character(char_image: np.ndarray, model, device: str) -> Tuple[str
     try:
         if char_image is None or char_image.size == 0:
             return '?', 0.0
-        
+
         char_image_rgb = cv2.cvtColor(char_image, cv2.COLOR_BGR2RGB)
-        
+
         lab = cv2.cvtColor(char_image_rgb, cv2.COLOR_RGB2LAB)
         l, a, b = cv2.split(lab)
-        
+
         a_mean = np.mean(a)
         b_mean = np.mean(b)
         color_deviation = abs(a_mean - 128) + abs(b_mean - 128)
-        
+
         if color_deviation > 20:
             logger.info(f"Color tint detected (deviation={color_deviation:.1f}), normalizing...")
             a = np.full_like(a, 128)
             b = np.full_like(b, 128)
             lab = cv2.merge((l, a, b))
             char_image_rgb = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
-        
+
         gray = cv2.cvtColor(char_image_rgb, cv2.COLOR_RGB2GRAY)
         mean_bright = np.mean(gray)
-        
+
         if mean_bright < 40:
             gamma = 2.5
         elif mean_bright < 80:
@@ -316,21 +301,21 @@ def recognize_character(char_image: np.ndarray, model, device: str) -> Tuple[str
             gamma = 1.4
         else:
             gamma = None
-        
+
         if gamma:
             table = np.array([((i/255.0)**(1.0/gamma))*255 for i in range(256)]).astype(np.uint8)
             char_image_rgb = cv2.LUT(char_image_rgb, table)
-        
+
         lab = cv2.cvtColor(char_image_rgb, cv2.COLOR_RGB2LAB)
         l, a, b = cv2.split(lab)
-        
+
         clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(4,4))
         l = clahe.apply(l)
         a = cv2.normalize(a, None, 100, 155, cv2.NORM_MINMAX)
         b = cv2.normalize(b, None, 100, 155, cv2.NORM_MINMAX)
         lab = cv2.merge((l, a, b))
         char_image_rgb = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
-        
+
         char_image_resized = cv2.resize(char_image_rgb, (128, 128))
         char_image_normalized = char_image_resized.astype('float32') / 255.0
         input_data = np.expand_dims(char_image_normalized, axis=0)
@@ -348,29 +333,21 @@ def recognize_with_trocr(plate_image: Image.Image, processor, model, device: str
     try:
         if plate_image is None:
             return '', 0.0
-        
-        img_array = np.array(plate_image)
-        if len(img_array.shape) == 3:
-            gray = cv2.cvtColor(img_array, cv2.COLOR_RGB2GRAY)
-        else:
-            gray = img_array
-        
-        binary = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 11, 2)
-        denoised = cv2.fastNlMeansDenoising(binary, None, 10, 7, 21)
-        processed_image = Image.fromarray(denoised).convert('RGB')
-        
+
+        # Keep the original color and edges for TrOCR's own image processor.
+        processed_image = plate_image.convert("RGB")
         pixel_values = processor(images=processed_image, return_tensors="pt").pixel_values.to(device)
         with torch.no_grad():
-            generated_ids = model.generate(pixel_values)
+            generated_ids = model.generate(pixel_values, max_new_tokens=20)
         generated_text = processor.batch_decode(generated_ids, skip_special_tokens=True)[0].strip()
-        cleaned_text = generated_text.replace(" ", "").upper()
-        
+        cleaned_text = generated_text.replace(" ", "").upper().strip("()[]|")
+
         if cleaned_text:
             valid_chars = sum(1 for c in cleaned_text if c in CHARACTERS)
             confidence = valid_chars / len(cleaned_text)
         else:
             confidence = 0.0
-        
+
         logger.info(f"TROCR: '{cleaned_text}' (conf: {confidence:.4f})")
         return cleaned_text, confidence
     except Exception as e:
@@ -396,81 +373,26 @@ def cv2_to_base64(cv2_image: np.ndarray) -> str:
     return f"data:image/png;base64,{base64.b64encode(buffer).decode()}"
 
 
-def draw_visualization(original_image: Image.Image, detection_result: Dict) -> str:
-    """
-    Draw visualization with green boxes around plate and characters
-    Returns base64 encoded image
-    """
-    # Convert PIL to OpenCV
-    img_cv = cv2.cvtColor(np.array(original_image), cv2.COLOR_RGB2BGR)
-    
-    if detection_result['num_detections'] == 0:
-        # No detection - just return original
-        return image_to_base64(original_image)
-    
-    detection = detection_result['detections'][0]
-    bbox = detection['bbox']
-    
-    # Draw green box around detected plate
-    x1, y1 = int(bbox['x1']), int(bbox['y1'])
-    x2, y2 = int(bbox['x2']), int(bbox['y2'])
-    
-    # Green box for plate (thicker line)
-    cv2.rectangle(img_cv, (x1, y1), (x2, y2), (0, 255, 0), 3)
-    
-    # Draw character boxes if VGG19 was used
-    if detection['character_details'] and detection['ocr_method'] == 'VGG19':
-        for char_detail in detection['character_details']:
-            char_bbox = char_detail['bbox']
-            char = char_detail['character']
-            conf = char_detail['confidence']
-            
-            # Calculate absolute position (bbox is relative to plate crop)
-            char_x1 = x1 + char_bbox[0]
-            char_y1 = y1 + char_bbox[1]
-            char_x2 = char_x1 + char_bbox[2]
-            char_y2 = char_y1 + char_bbox[3]
-            
-            # Green box around each character
-            cv2.rectangle(img_cv, (char_x1, char_y1), (char_x2, char_y2), (0, 255, 0), 2)
-            
-            # Put character label above the box
-            label = f"{char}"
-            
-            # Calculate text position (centered above box)
-            font = cv2.FONT_HERSHEY_SIMPLEX
-            font_scale = 0.8
-            thickness = 2
-            (text_w, text_h), baseline = cv2.getTextSize(label, font, font_scale, thickness)
-            
-            text_x = char_x1 + (char_bbox[2] - text_w) // 2
-            text_y = char_y1 - 10
-            
-            # Black background for text
-            cv2.rectangle(img_cv, 
-                         (text_x - 2, text_y - text_h - 2), 
-                         (text_x + text_w + 2, text_y + baseline + 2), 
-                         (0, 0, 0), -1)
-            
-            # White text
-            cv2.putText(img_cv, label, (text_x, text_y), 
-                       font, font_scale, (255, 255, 255), thickness)
-    
-    # Convert back to PIL and return as base64
-    img_rgb = cv2.cvtColor(img_cv, cv2.COLOR_BGR2RGB)
-    pil_img = Image.fromarray(img_rgb)
-    return image_to_base64(pil_img)
+def draw_visualization(image: Image.Image, result: Dict) -> str:
+    annotated = image.copy()
+    draw = ImageDraw.Draw(annotated)
+    for detection in result["detections"]:
+        box = detection["bbox"]
+        draw.rectangle([box[k] for k in ("x1", "y1", "x2", "y2")],
+                       outline="#26dfb2", width=max(2, image.width // 450))
+    return image_to_base64(annotated)
 
 
-def process_image(image: Image.Image, confidence_threshold: float = CONFIDENCE_THRESHOLD, ocr_method: str = "VGG19") -> Dict:
+def process_image(image: Image.Image, confidence_threshold: float = CONFIDENCE_THRESHOLD,
+                  ocr_method: str = "VGG19", *, visualize: bool = True) -> Dict:
     try:
         if image.mode != "RGB":
             image = image.convert("RGB")
         width, height = image.size
-        
-        # Keep original for visualization
-        original_image = image.copy()
-        
+
+        if ocr_method == "TROCR" and (trocr_model is None or trocr_processor is None):
+            raise RuntimeError("TrOCR is unavailable. Use VGG19 or reconnect and restart.")
+
         inputs = image_processor(images=image, return_tensors="pt")
         inputs = {k: v.to(device) for k, v in inputs.items()}
         with torch.no_grad():
@@ -478,11 +400,12 @@ def process_image(image: Image.Image, confidence_threshold: float = CONFIDENCE_T
         target_sizes = torch.tensor([[height, width]])
         results = image_processor.post_process_object_detection(
             outputs, threshold=confidence_threshold, target_sizes=target_sizes)[0]
-        
+
         detections = []
         for score, label, box in zip(results["scores"], results["labels"], results["boxes"]):
             box_coords = [coord.item() for coord in box]
             plate_pil = extract_plate_image(image, box_coords)
+            used_method = ocr_method
             recognized_text = ""
             character_details = []
             avg_char_confidence = 0.0
@@ -515,17 +438,11 @@ def process_image(image: Image.Image, confidence_threshold: float = CONFIDENCE_T
                     logger.info(f"VGG19: {recognized_text} ({avg_char_confidence:.4f})")
 
                 elif trocr_processor is not None and trocr_model is not None:
-                    logger.info(f"VGG19 found only {len(character_segments)} chars — falling back to TrOCR...")
+                    logger.info(f"VGG19 found only {len(character_segments)} chars, falling back to TrOCR...")
                     recognized_text, avg_char_confidence = recognize_with_trocr(
                         plate_pil, trocr_processor, trocr_model, device)
                     num_characters = len(recognized_text)
-                    for char in recognized_text:
-                        character_details.append({
-                            "character": char,
-                            "confidence": round(avg_char_confidence, 4),
-                            "bbox": [0, 0, 10, 10],
-                            "image": ""
-                        })
+                    used_method = "TROCR"
                     logger.info(f"TrOCR fallback: {recognized_text} ({avg_char_confidence:.4f})")
                 else:
                     logger.warning("VGG19 segmentation failed and TrOCR not available")
@@ -546,11 +463,11 @@ def process_image(image: Image.Image, confidence_threshold: float = CONFIDENCE_T
                 "ocr_confidence": round(avg_char_confidence, 4),
                 "num_characters": num_characters,
                 "character_details": character_details,
-                "ocr_method": ocr_method,
+                "ocr_method": used_method,
                 "is_readable": len(recognized_text) > 0 and avg_char_confidence > 0.5
             }
             detections.append(detection)
-        
+
         # Create final result with visualization
         result = {
             "success": True,
@@ -558,10 +475,11 @@ def process_image(image: Image.Image, confidence_threshold: float = CONFIDENCE_T
             "image_dimensions": {"width": width, "height": height},
             "detections": detections
         }
-        
+
         # Add visualized image
-        result["visualized_image"] = draw_visualization(original_image, result)
-        
+        if visualize:
+            result["visualized_image"] = draw_visualization(image, result)
+
         return result
     except Exception as e:
         logger.error(f"Error processing image: {str(e)}")
@@ -585,14 +503,14 @@ async def detect_license_plate(file: UploadFile = File(...),
                                 confidence: float = CONFIDENCE_THRESHOLD,
                                 ocr_method: str = "VGG19"):
     try:
-        if not file.content_type.startswith("image/"):
+        if not (file.content_type or "").startswith("image/"):
             raise HTTPException(status_code=400, detail="File must be an image")
         if not 0.0 <= confidence <= 1.0:
             raise HTTPException(status_code=400, detail="Confidence must be between 0.0 and 1.0")
         if ocr_method not in ["VGG19", "TROCR"]:
             raise HTTPException(status_code=400, detail="OCR method must be VGG19 or TROCR")
         contents = await file.read()
-        image = Image.open(io.BytesIO(contents))
+        image = ImageOps.exif_transpose(Image.open(io.BytesIO(contents)))
         results = process_image(image, confidence_threshold=confidence, ocr_method=ocr_method)
         return JSONResponse(content=results)
     except HTTPException:
@@ -607,6 +525,8 @@ async def detect_batch(files: List[UploadFile] = File(...),
                        confidence: float = CONFIDENCE_THRESHOLD,
                        ocr_method: str = "VGG19"):
     try:
+        if not 0.0 <= confidence <= 1.0:
+            raise HTTPException(status_code=400, detail="Confidence must be between 0.0 and 1.0")
         if len(files) > 10:
             raise HTTPException(status_code=400, detail="Maximum 10 images per batch")
         if ocr_method not in ["VGG19", "TROCR"]:
@@ -614,11 +534,11 @@ async def detect_batch(files: List[UploadFile] = File(...),
         results = []
         for file in files:
             try:
-                if not file.content_type.startswith("image/"):
+                if not (file.content_type or "").startswith("image/"):
                     results.append({"filename": file.filename, "success": False, "error": "Invalid file type"})
                     continue
                 contents = await file.read()
-                image = Image.open(io.BytesIO(contents))
+                image = ImageOps.exif_transpose(Image.open(io.BytesIO(contents)))
                 detection_result = process_image(image, confidence_threshold=confidence, ocr_method=ocr_method)
                 detection_result["filename"] = file.filename
                 results.append(detection_result)
